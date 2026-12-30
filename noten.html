@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gitarren-Trainer</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: #f4f1ec; color: #26221d;
+         font-family: system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 1020px; margin: 0 auto; }
+  h1 { font-size: 1.5rem; margin: 0 0 14px; }
+  button { font: inherit; padding: 10px 16px; border: 1px solid #b9afa1;
+           border-radius: 8px; background: #fff; color: inherit; cursor: pointer; }
+  button:hover:enabled { background: #ece5da; }
+  button:disabled { cursor: default; opacity: .6; }
+  button.aktiv { background: #1f5c57; border-color: #1f5c57; color: #fff; }
+  button.richtig { background: #2e7d32; color: #fff; opacity: 1; }
+  button.falsch { background: #b3392f; color: #fff; opacity: 1; }
+  .reihe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  #frage { font-size: 1.45rem; font-weight: 600; min-height: 1.5em; }
+  #meldung { min-height: 1.6em; margin: 6px 0 12px; font-size: 1.05rem; }
+  #meldung.gut { color: #2e7d32; }
+  #meldung.schlecht { color: #b3392f; }
+  .brett { overflow-x: auto; margin-bottom: 14px; }
+  svg { display: block; width: 100%; min-width: 720px; user-select: none; }
+  #antworten button { min-width: 74px; }
+  fieldset { border: 1px solid #cfc6b8; border-radius: 8px; margin: 18px 0 0; padding: 12px 16px; }
+  label { margin-right: 14px; display: inline-block; padding: 4px 0; }
+  .feld { fill: transparent; }
+  .suchen .feld { cursor: pointer; }
+  .suchen .feld:hover { fill: rgba(255,255,255,.25); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gitarren-Trainer</h1>
+
+  <div class="reihe">
+    <button id="mSuchen">Ton finden</button>
+    <button id="mNennen">Ton benennen</button>
+  </div>
+
+  <div id="frage"></div>
+  <div id="meldung" aria-live="polite"></div>
+
+  <div class="brett"><svg id="brett" viewBox="0 0 950 290"></svg></div>
+
+  <div class="reihe" id="antworten"></div>
+
+  <div class="reihe">
+    <button id="loesung">Lösung zeigen</button>
+    <button id="weiter">Nächste Frage</button>
+    <span id="statistik"></span>
+    <button id="reset">Zurücksetzen</button>
+  </div>
+
+  <fieldset>
+    <legend>Einstellungen</legend>
+    <div id="saitenwahl"></div>
+    <label><input type="checkbox" id="stamm"> Nur Stammtöne (ohne ♯/♭)</label>
+    <label><input type="checkbox" id="klang" checked> Klang</label>
+    <label>Schreibweise:
+      <select id="schreibweise">
+        <option value="de">Deutsch (H / B)</option>
+        <option value="int">International (B / B♭)</option>
+      </select>
+    </label>
+  </fieldset>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+// Index 0 = hohe e-Saite (oben), Index 5 = tiefe E-Saite (unten)
+const OFFEN = [64, 59, 55, 50, 45, 40];
+const NAMEN = {
+  de:  ["C","C♯/D♭","D","D♯/E♭","E","F","F♯/G♭","G","G♯/A♭","A","A♯/B","H"],
+  int: ["C","C♯/D♭","D","D♯/E♭","E","F","F♯/G♭","G","G♯/A♭","A","A♯/B♭","B"]
+};
+const STAMM = [0, 2, 4, 5, 7, 9, 11];
+const LINKS = 90, BREITE = 70, OBEN = 30, ABSTAND = 42;
+
+let modus = "suchen", frage = null, fertig = false, fehler = false;
+let timer = null, audio = null;
+let richtig = 0, gesamt = 0, serie = 0;
+let gewichte = {};               // falsch beantwortete Töne kommen öfter
+
+const ton = (s, b) => (OFFEN[s] + b) % 12;
+const name = t => NAMEN[$("schreibweise").value][t];
+const saite = s => ["hohe e", name(11), "G", "D", "A", "tiefe E"][s] + "-Saite";
+const xMitte = b => b === 0 ? 62 : LINKS + BREITE * (b - 0.5);
+const yMitte = s => OBEN + s * ABSTAND;
+
+function el(tag, attr, text) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attr) e.setAttribute(k, attr[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function zeichneBrett() {
+  const svg = $("brett");
+  svg.innerHTML = "";
+  svg.setAttribute("class", modus);
+  const unten = OBEN + 5 * ABSTAND;
+  svg.append(el("rect", { x: LINKS, y: OBEN - 18, width: 12 * BREITE,
+    height: unten - OBEN + 36, fill: "#6b4630" }));
+
+  for (const b of [3, 5, 7, 9])
+    svg.append(el("circle", { cx: xMitte(b), cy: OBEN + 2.5 * ABSTAND, r: 8, fill: "#e6d9c3" }));
+  for (const p of [1.5, 3.5])
+    svg.append(el("circle", { cx: xMitte(12), cy: OBEN + p * ABSTAND, r: 8, fill: "#e6d9c3" }));
+
+  for (let b = 0; b <= 12; b++) {
+    const x = LINKS + b * BREITE;
+    svg.append(el("line", { x1: x, x2: x, y1: OBEN - 18, y2: unten + 18,
+      stroke: b ? "#c9c4bb" : "#26221d", "stroke-width": b ? 3 : 8 }));
+    svg.append(el("text", { x: xMitte(b), y: unten + 42, "text-anchor": "middle",
+      "font-size": 15, fill: "#5d554a" }, b));
+  }
+
+  // Gesuchte Saite hervorheben
+  if (modus === "suchen" && frage)
+    svg.append(el("rect", { x: 4, y: yMitte(frage.s) - 19, width: LINKS + 12 * BREITE - 4,
+      height: 38, rx: 6, fill: "#f2b632", opacity: 0.4 }));
+
+  const kurz = ["e", name(11), "G", "D", "A", "E"];
+  for (let s = 0; s < 6; s++) {
+    svg.append(el("line", { x1: 38, x2: LINKS + 12 * BREITE, y1: yMitte(s), y2: yMitte(s),
+      stroke: "#a9a294", "stroke-width": 1.5 + s * 0.7 }));
+    svg.append(el("text", { x: 20, y: yMitte(s) + 6, "text-anchor": "middle",
+      "font-size": 18, "font-weight": 600, fill: "#26221d" }, kurz[s]));
+  }
+
+  svg.append(el("g", { id: "marker", "pointer-events": "none" }));
+
+  for (let s = 0; s < 6; s++)
+    for (let b = 0; b <= 12; b++) {
+      const feld = el("rect", { class: "feld",
+        x: b ? LINKS + (b - 1) * BREITE : 36, y: yMitte(s) - ABSTAND / 2,
+        width: b ? BREITE : LINKS - 36, height: ABSTAND });
+      feld.addEventListener("click", () => klick(s, b));
+      svg.append(feld);
+    }
+}
+
+function marker(s, b, text, farbe) {
+  const g = $("marker");
+  g.append(el("circle", { cx: xMitte(b), cy: yMitte(s), r: 19, fill: farbe,
+    stroke: "#fff", "stroke-width": 2 }));
+  g.append(el("text", { x: xMitte(b), y: yMitte(s) + 5, "text-anchor": "middle",
+    "font-size": text.length > 2 ? 11 : 17, "font-weight": 700, fill: "#fff" }, text));
+}
+
+function melde(text, art) {
+  $("meldung").textContent = text;
+  $("meldung").className = art || "";
+}
+
+function spiele(s, b) {
+  if (!$("klang").checked) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    audio.resume();
+    const t = audio.currentTime, osz = audio.createOscillator(), laut = audio.createGain();
+    osz.type = "triangle";
+    osz.frequency.value = 440 * Math.pow(2, (OFFEN[s] + b - 69) / 12);
+    laut.gain.setValueAtTime(0.0001, t);
+    laut.gain.exponentialRampToValueAtTime(0.4, t + 0.01);
+    laut.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
+    osz.connect(laut).connect(audio.destination);
+    osz.start(t);
+    osz.stop(t + 1.4);
+  } catch (e) { /* ohne Klang weiter */ }
+}
+
+function neueFrage() {
+  clearTimeout(timer);
+  const aktive = [...document.querySelectorAll(".saite:checked")].map(c => +c.value);
+  const auswahl = [];
+  // Beim Suchen sind Bund 0 und 12 derselbe Ton, daher nur einmal ziehen
+  const letzter = modus === "suchen" ? 11 : 12;
+  for (const s of aktive)
+    for (let b = 0; b <= letzter; b++) {
+      if ($("stamm").checked && !STAMM.includes(ton(s, b))) continue;
+      if (frage && frage.s === s && frage.b === b) continue;
+      auswahl.push({ s, b, g: 1 + (gewichte[s + "-" + b] || 0) });
+    }
+  let z = Math.random() * auswahl.reduce((a, p) => a + p.g, 0);
+  frage = auswahl.find(p => (z -= p.g) < 0) || auswahl[auswahl.length - 1];
+  fertig = false;
+  fehler = false;
+  melde("");
+  zeichneBrett();
+  zeigeFrage();
+}
+
+function zeigeFrage() {
+  const box = $("antworten");
+  box.innerHTML = "";
+  $("loesung").disabled = false;
+  if (modus === "suchen") {
+    $("frage").textContent = `Finde den Ton ${name(ton(frage.s, frage.b))} auf der ${saite(frage.s)}.`;
+    return;
+  }
+  $("frage").textContent = "Welcher Ton ist hier markiert?";
+  marker(frage.s, frage.b, "?", "#1f5c57");
+  for (let t = 0; t < 12; t++) {
+    if ($("stamm").checked && !STAMM.includes(t)) continue;
+    const k = document.createElement("button");
+    k.textContent = name(t);
+    k.dataset.ton = t;
+    k.addEventListener("click", () => antwort(t, k));
+    box.append(k);
+  }
+}
+
+function klick(s, b) {
+  if (modus !== "suchen" || fertig) return;
+  if (s !== frage.s) {
+    melde(`Gesucht ist die ${saite(frage.s)} (gelb markiert).`);
+    return;
+  }
+  spiele(s, b);
+  if (ton(s, b) === ton(frage.s, frage.b)) {
+    geschafft();
+  } else {
+    marker(s, b, name(ton(s, b)), "#b3392f");
+    falsch(`Das ist ${name(ton(s, b))}. Versuch es noch einmal.`);
+  }
+}
+
+function antwort(t, knopf) {
+  if (fertig) return;
+  if (t === ton(frage.s, frage.b)) {
+    spiele(frage.s, frage.b);
+    geschafft();
+  } else {
+    knopf.classList.add("falsch");
+    knopf.disabled = true;
+    falsch("Leider falsch. Versuch es noch einmal.");
+  }
+}
+
+function falsch(text) {
+  if (!fehler) {
+    fehler = true;
+    serie = 0;
+    const k = frage.s + "-" + frage.b;
+    gewichte[k] = Math.min((gewichte[k] || 0) + 4, 12);
+  }
+  melde(text, "schlecht");
+}
+
+function zeigeLoesung() {
+  const t = ton(frage.s, frage.b);
+  $("marker").innerHTML = "";
+  if (modus === "suchen") {
+    for (let b = 0; b <= 12; b++)
+      if (ton(frage.s, b) === t) marker(frage.s, b, name(t), "#2e7d32");
+  } else {
+    marker(frage.s, frage.b, name(t), "#2e7d32");
+    for (const k of $("antworten").children) {
+      if (+k.dataset.ton === t) k.classList.add("richtig");
+      k.disabled = true;
+    }
+  }
+}
+
+function abschluss() {
+  fertig = true;
+  gesamt++;
+  $("loesung").disabled = true;
+  zeigeLoesung();
+  statistik();
+}
+
+function geschafft() {
+  if (!fehler) {
+    richtig++;
+    serie++;
+    const k = frage.s + "-" + frage.b;
+    gewichte[k] = Math.max((gewichte[k] || 0) - 2, 0);
+  }
+  abschluss();
+  melde(`Richtig! ${name(ton(frage.s, frage.b))} auf der ${saite(frage.s)}.`, "gut");
+  timer = setTimeout(neueFrage, 1500);
+}
+
+function statistik() {
+  const p = gesamt ? Math.round(100 * richtig / gesamt) : 0;
+  $("statistik").textContent =
+    `Auf Anhieb richtig: ${richtig} von ${gesamt} (${p} %) · Serie: ${serie}`;
+}
+
+function setzeModus(m) {
+  modus = m;
+  $("mSuchen").classList.toggle("aktiv", m === "suchen");
+  $("mNennen").classList.toggle("aktiv", m === "nennen");
+  neueFrage();
+}
+
+function baueSaitenwahl() {
+  const alt = [...document.querySelectorAll(".saite")];
+  const an = [0, 1, 2, 3, 4, 5].map(s => {
+    const c = alt.find(x => +x.value === s);
+    return c ? c.checked : true;
+  });
+  $("saitenwahl").innerHTML = "";
+  for (let s = 5; s >= 0; s--) {
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "checkbox";
+    c.className = "saite";
+    c.value = s;
+    c.checked = an[s];
+    c.addEventListener("change", () => {
+      if (!document.querySelector(".saite:checked")) c.checked = true;
+      else neueFrage();
+    });
+    l.append(c, " " + saite(s));
+    $("saitenwahl").append(l);
+  }
+}
+
+$("mSuchen").addEventListener("click", () => setzeModus("suchen"));
+$("mNennen").addEventListener("click", () => setzeModus("nennen"));
+$("weiter").addEventListener("click", neueFrage);
+$("loesung").addEventListener("click", () => {
+  if (fertig) return;
+  falsch("");
+  spiele(frage.s, frage.b);
+  abschluss();
+  melde(`Lösung: ${name(ton(frage.s, frage.b))} auf der ${saite(frage.s)}.`);
+});
+$("reset").addEventListener("click", () => {
+  richtig = gesamt = serie = 0;
+  gewichte = {};
+  statistik();
+  neueFrage();
+});
+$("stamm").addEventListener("change", neueFrage);
+$("schreibweise").addEventListener("change", () => { baueSaitenwahl(); neueFrage(); });
+
+baueSaitenwahl();
+statistik();
+setzeModus("suchen");
+</script>
+</body>
+</html>
